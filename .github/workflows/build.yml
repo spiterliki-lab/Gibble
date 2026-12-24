@@ -1,0 +1,678 @@
+name: Build Impact Frames
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Write the source files
+        run: |
+          mkdir -p src stub build mod
+          cat > src/ImpactFrames.cs <<'END_OF_FILE'
+          using System;
+          using System.Collections.Generic;
+          using System.Globalization;
+          using System.Reflection;
+          using ThunderRoad;
+          using UnityEngine;
+
+          namespace ImpactFrames
+          {
+              // Sits on one NPC body part and reports hard crashes into the world.
+              public class SlamSensor : MonoBehaviour
+              {
+                  public static Action<Component, float, Vector3, Vector3> Slammed;
+                  public Component npc;
+
+                  void OnCollisionEnter(Collision collision)
+                  {
+                      // only walls, floors and other fixed things: weapons and bodies have rigidbodies
+                      if (Slammed == null || npc == null || collision.rigidbody != null || collision.contactCount == 0) return;
+                      ContactPoint c = collision.GetContact(0);
+                      // speed straight into the surface, so sliding along the floor doesn't count
+                      float speed = Mathf.Abs(Vector3.Dot(collision.relativeVelocity, c.normal));
+                      if (speed > 3f) Slammed(npc, speed, c.point, c.normal);
+                  }
+              }
+
+              public class ImpactFramesScript : ThunderScript
+              {
+                  public static ModOptionString[] enabledValues = { new ModOptionString("On", null, "on"), new ModOptionString("Off", null, "off") };
+                  [ModOption("Impact frames", "Turn the whole mod on or off.", valueSourceName = nameof(enabledValues), defaultValueIndex = 0)]
+                  public static string enabled = "on";
+
+                  public static ModOptionString[] styleValues = { new ModOptionString("Auto", null, "auto"), new ModOptionString("Classic", null, "classic"), new ModOptionString("Inverted", null, "inverted"), new ModOptionString("Crimson", null, "crimson"), new ModOptionString("Silhouette", null, "silhouette"), new ModOptionString("Manga", null, "manga"), new ModOptionString("Random", null, "random") };
+                  [ModOption("Style", "Auto picks colours by hit: white for weapons, red for kills, element colours for spells.", valueSourceName = nameof(styleValues), defaultValueIndex = 0)]
+                  public static string style = "auto";
+
+                  public static ModOptionString[] effectValues = { new ModOptionString("Auto", null, "auto"), new ModOptionString("Speed lines", null, "lines"), new ModOptionString("Burst", null, "burst"), new ModOptionString("Slash", null, "slash"), new ModOptionString("Cracks", null, "cracks"), new ModOptionString("None", null, "none") };
+                  [ModOption("Effect", "Auto picks by hit: slash streak, pierce burst, blunt star.", valueSourceName = nameof(effectValues), defaultValueIndex = 0)]
+                  public static string effect = "auto";
+
+                  public static ModOptionString[] meleeSpeedValues = { new ModOptionString("Light", null, "4"), new ModOptionString("Medium", null, "5.5"), new ModOptionString("Hard", null, "7"), new ModOptionString("Very hard", null, "9"), new ModOptionString("Extreme", null, "12") };
+                  [ModOption("Weapon hit strength", "How hard a weapon, punch or kick must land.", valueSourceName = nameof(meleeSpeedValues), defaultValueIndex = 2)]
+                  public static string meleeSpeed = "7";
+
+                  public static ModOptionString[] spellFramesValues = { new ModOptionString("On", null, "on"), new ModOptionString("Off", null, "off") };
+                  [ModOption("Spell frames", "Impact frames for high damage spells.", valueSourceName = nameof(spellFramesValues), defaultValueIndex = 0)]
+                  public static string spellFrames = "on";
+
+                  public static ModOptionString[] spellDamageValues = { new ModOptionString("5", null, "5"), new ModOptionString("10", null, "10"), new ModOptionString("20", null, "20"), new ModOptionString("35", null, "35"), new ModOptionString("50", null, "50") };
+                  [ModOption("Spell damage needed", "Damage dealt within half a second.", valueSourceName = nameof(spellDamageValues), defaultValueIndex = 2)]
+                  public static string spellDamage = "20";
+
+                  public static ModOptionString[] lengthValues = { new ModOptionString("Blink", null, "0.08"), new ModOptionString("Short", null, "0.12"), new ModOptionString("Normal", null, "0.16"), new ModOptionString("Long", null, "0.25"), new ModOptionString("Very long", null, "0.35") };
+                  [ModOption("Frame length", "How long the frame stays up.", valueSourceName = nameof(lengthValues), defaultValueIndex = 2)]
+                  public static string length = "0.16";
+
+                  public static ModOptionString[] waitValues = { new ModOptionString("0.5 s", null, "0.5"), new ModOptionString("1.2 s", null, "1.2"), new ModOptionString("2.5 s", null, "2.5"), new ModOptionString("5 s", null, "5") };
+                  [ModOption("Cooldown", "Seconds between frames.", valueSourceName = nameof(waitValues), defaultValueIndex = 1)]
+                  public static string wait = "1.2";
+
+                  public static ModOptionString[] thicknessValues = { new ModOptionString("Thin", null, "0.008"), new ModOptionString("Normal", null, "0.014"), new ModOptionString("Thick", null, "0.025") };
+                  [ModOption("Outline", "Outline thickness.", valueSourceName = nameof(thicknessValues), defaultValueIndex = 1)]
+                  public static string thickness = "0.014";
+
+                  public static ModOptionString[] finisherValues = { new ModOptionString("On", null, "on"), new ModOptionString("Off", null, "off") };
+                  [ModOption("Longer on kills", "Killing blows hold the frame longer.", valueSourceName = nameof(finisherValues), defaultValueIndex = 0)]
+                  public static string finisher = "on";
+
+                  public static ModOptionString[] flickerValues = { new ModOptionString("On", null, "on"), new ModOptionString("Off", null, "off") };
+                  [ModOption("Colour flicker", "Warning: rapid flashing can trigger seizures.", valueSourceName = nameof(flickerValues), defaultValueIndex = 1)]
+                  public static string flicker = "off";
+
+                  public static ModOptionString[] mineOnlyValues = { new ModOptionString("On", null, "on"), new ModOptionString("Off", null, "off") };
+                  [ModOption("Only my hits", "Off also shows NPC against NPC hits.", valueSourceName = nameof(mineOnlyValues), defaultValueIndex = 0)]
+                  public static string mineOnly = "on";
+
+                  public static ModOptionString[] slamValues = { new ModOptionString("On", null, "on"), new ModOptionString("Off", null, "off") };
+                  [ModOption("Surface slams", "Impact frames when an NPC crashes into the ground or a wall.", valueSourceName = nameof(slamValues), defaultValueIndex = 0)]
+                  public static string slams = "on";
+
+                  public static ModOptionString[] slamSpeedValues = { new ModOptionString("Light", null, "4"), new ModOptionString("Medium", null, "5"), new ModOptionString("Hard", null, "6.5"), new ModOptionString("Very hard", null, "8.5"), new ModOptionString("Extreme", null, "11") };
+                  [ModOption("Slam strength", "How fast an NPC must hit a surface.", valueSourceName = nameof(slamSpeedValues), defaultValueIndex = 2)]
+                  public static string slamSpeed = "6.5";
+
+                  static float Num(string value, float fallback)
+                  {
+                      float f;
+                      return float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f) ? f : fallback;
+                  }
+
+                  float duration, outline;
+                  Color paper, fill, ink;
+                  Vector3 contact;
+                  string kind;
+                  readonly Dictionary<int, Vector2> recent = new Dictionary<int, Vector2>(); // damage total, window start
+
+                  Camera cam;
+                  int oldMask;
+                  CameraClearFlags oldFlags;
+                  Color oldColor;
+                  bool active, inverted, subscribed;
+                  float age, nextAllowed;
+                  int layer = 31;
+                  Material body, edge;
+                  readonly List<GameObject> spawned = new List<GameObject>();
+                  readonly List<Mesh> meshes = new List<Mesh>();
+                  readonly List<GameObject> hullsA = new List<GameObject>();
+                  readonly List<GameObject> hullsB = new List<GameObject>();
+
+                  Vector3 surfaceNormal = Vector3.up;
+                  FieldInfo allCreatures;
+                  float nextScan;
+                  readonly Dictionary<int, float> seenSince = new Dictionary<int, float>();
+                  readonly Dictionary<int, float> slammedAt = new Dictionary<int, float>();
+                  Component slamNpc;
+                  float slamForce;
+                  Vector3 slamPoint, slamNormal;
+
+                  public override void ScriptLoaded(ModManager.ModData modData)
+                  {
+                      for (int i = 31; i >= 8; i--)
+                          if (string.IsNullOrEmpty(LayerMask.LayerToName(i))) { layer = i; break; }
+                      Subscribe();
+                      Type creatureType = typeof(ThunderScript).Assembly.GetType("ThunderRoad.Creature");
+                      if (creatureType != null) allCreatures = creatureType.GetField("allActive", BindingFlags.Public | BindingFlags.Static);
+                      if (allCreatures == null) Debug.LogWarning("[ImpactFrames] surface slams unavailable");
+                      SlamSensor.Slammed = OnSlam;
+                  }
+
+                  // Twice a second, make sure every NPC's body parts have a sensor
+                  void Scan()
+                  {
+                      if (allCreatures == null || Time.unscaledTime < nextScan) return;
+                      nextScan = Time.unscaledTime + 0.5f;
+                      System.Collections.IEnumerable list = allCreatures.GetValue(null) as System.Collections.IEnumerable;
+                      if (list == null) return;
+                      Dictionary<int, float> present = new Dictionary<int, float>();
+                      foreach (object o in list)
+                      {
+                          Component npc = o as Component;
+                          if (npc == null || IsTrue(Get(npc, "isPlayer"))) continue;
+                          int id = npc.GetInstanceID();
+                          float since;
+                          present[id] = seenSince.TryGetValue(id, out since) ? since : Time.unscaledTime;
+                          System.Collections.IEnumerable parts = Get(Get(npc, "ragdoll"), "parts") as System.Collections.IEnumerable;
+                          if (parts == null) continue;
+                          foreach (object q in parts)
+                          {
+                              Component part = q as Component;
+                              if (part == null) continue;
+                              SlamSensor sensor = part.GetComponent<SlamSensor>();
+                              if (sensor == null) sensor = part.gameObject.AddComponent<SlamSensor>();
+                              sensor.npc = npc;
+                          }
+                      }
+                      seenSince.Clear();
+                      foreach (KeyValuePair<int, float> pair in present) seenSince[pair.Key] = pair.Value;
+                  }
+
+                  // Called from physics: just note the hardest crash and draw it in the next update
+                  void OnSlam(Component npc, float speed, Vector3 point, Vector3 normal)
+                  {
+                      if (enabled != "on" || slams != "on" || active || Time.unscaledTime < nextAllowed) return;
+                      if (speed < Num(slamSpeed, 6.5f) || speed <= slamForce) return;
+                      slamNpc = npc; slamForce = speed; slamPoint = point; slamNormal = normal;
+                  }
+
+                  void PlaySlam()
+                  {
+                      Component npc = slamNpc;
+                      float force = slamForce;
+                      slamNpc = null;
+                      slamForce = 0f;
+                      Camera view = Camera.main;
+                      if (npc == null || view == null || active || Time.unscaledTime < nextAllowed) return;
+                      int id = npc.GetInstanceID();
+                      float since, last;
+                      // skip NPCs that just spawned, and one body bouncing over and over
+                      if (!seenSince.TryGetValue(id, out since) || Time.unscaledTime - since < 3f) return;
+                      if (slammedAt.TryGetValue(id, out last) && Time.unscaledTime - last < 2.5f) return;
+                      // only crashes you can actually see
+                      Vector3 toHit = slamPoint - view.transform.position;
+                      if (toHit.magnitude > 15f || Vector3.Angle(view.transform.forward, toHit) > 60f) return;
+
+                      slammedAt[id] = Time.unscaledTime;
+                      contact = slamPoint;
+                      surfaceNormal = slamNormal;
+                      duration = Num(length, 0.16f);
+                      outline = Num(thickness, 0.014f);
+                      kind = effect != "auto" ? effect : "cracks";
+                      PickColours(false, false, "");
+                      Begin(npc, null);
+                  }
+
+                  // The game's event is hooked by name, so we don't have to copy its exact types.
+                  void Subscribe()
+                  {
+                      if (subscribed) return;
+                      const BindingFlags F = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+                      Type manager = typeof(ThunderScript).Assembly.GetType("ThunderRoad.EventManager");
+                      if (manager == null) { Debug.LogError("[ImpactFrames] EventManager not found"); return; }
+                      EventInfo ev = manager.GetEvent("onCreatureHit", F);
+                      FieldInfo field = manager.GetField("onCreatureHit", F);
+                      Type type = ev != null ? ev.EventHandlerType : field != null ? field.FieldType : null;
+                      if (type == null) { Debug.LogError("[ImpactFrames] onCreatureHit not found"); return; }
+                      ParameterInfo[] ps = type.GetMethod("Invoke").GetParameters();
+                      if (ps.Length != 3) { Debug.LogError("[ImpactFrames] onCreatureHit changed shape"); return; }
+                      MethodInfo handler = GetType()
+                          .GetMethod("OnHit", BindingFlags.NonPublic | BindingFlags.Instance)
+                          .MakeGenericMethod(ps[0].ParameterType, ps[1].ParameterType, ps[2].ParameterType);
+                      Delegate d = Delegate.CreateDelegate(type, this, handler);
+                      if (ev != null) ev.GetAddMethod(true).Invoke(null, new object[] { d });
+                      else field.SetValue(null, Delegate.Combine((Delegate)field.GetValue(null), d));
+                      subscribed = true;
+                      Debug.Log("[ImpactFrames] ready");
+                  }
+
+                  void OnHit<TCreature, THit, TTime>(TCreature creature, THit hit, TTime time)
+                  {
+                      try
+                      {
+                          if (enabled != "on" || time.ToString() != "OnStart") return;
+                          Component npc = creature as Component;
+                          if (npc == null || hit == null || IsTrue(Get(npc, "isPlayer"))) return;
+
+                          object damageStruct = Get(hit, "damageStruct");
+                          float damage = Get(damageStruct, "damage") is float d ? d : 0f;
+                          string type = "" + Get(damageStruct, "damageType");
+                          Component weapon = Get(Get(Get(hit, "sourceColliderGroup"), "collisionHandler"), "item") as Component;
+                          object caster = Get(hit, "casterHand");
+                          bool spell = type == "Energy" || type == "Fire" || type == "Lightning" || (caster != null && weapon == null);
+
+                          if (spell)
+                          {
+                              if (spellFrames != "on") return;
+                              object attacker = Attacker(hit);
+                              // Some spells don't say who cast them, so only reject a known non-player
+                              if (mineOnly == "on" && attacker != null && !IsTrue(Get(attacker, "isPlayer"))) return;
+                              // Add up rapid ticks (lightning, beams) over half a second
+                              int id = npc.GetInstanceID();
+                              Vector2 sum;
+                              if (!recent.TryGetValue(id, out sum) || Time.unscaledTime - sum.y > 0.5f) sum = new Vector2(0f, Time.unscaledTime);
+                              sum.x += damage;
+                              recent[id] = sum;
+                              if (sum.x < Num(spellDamage, 20f)) return;
+                          }
+                          else
+                          {
+                              object velocity = Get(hit, "impactVelocity");
+                              if (!(velocity is Vector3) || ((Vector3)velocity).magnitude < Num(meleeSpeed, 7f)) return;
+                              if (mineOnly == "on" && !IsTrue(Get(Attacker(hit), "isPlayer"))) return;
+                          }
+
+                          if (active || Time.unscaledTime < nextAllowed) return;
+                          recent.Clear();
+
+                          bool kill = Get(npc, "currentHealth") is float health && health > 0f && damage >= health;
+                          object point = Get(hit, "contactPoint");
+                          contact = point is Vector3 p ? p : Vector3.zero;
+                          surfaceNormal = Get(hit, "contactNormal") is Vector3 cn ? cn : Vector3.up;
+                          duration = Num(length, 0.16f) * (kill && finisher == "on" ? 1.8f : 1f);
+                          outline = Num(thickness, 0.014f);
+                          kind = effect != "auto" ? effect : spell ? "burst" : type == "Slash" ? "slash" : type == "Pierce" ? "burst" : type == "Blunt" ? "star" : "lines";
+                          PickColours(spell, kill, type + " " + Get(Get(caster, "spellInstance"), "id"));
+                          Begin(npc, weapon);
+                      }
+                      catch (Exception e)
+                      {
+                          Debug.LogWarning("[ImpactFrames] " + e);
+                          End();
+                      }
+                  }
+
+                  static object Attacker(object hit)
+                  {
+                      object handler = Get(Get(hit, "sourceColliderGroup"), "collisionHandler");
+                      // weapon or thrown item, then bare fist or kick, then spell hand
+                      return Get(Get(Get(handler, "item"), "lastHandler"), "creature")
+                          ?? Get(Get(Get(handler, "ragdollPart"), "ragdoll"), "creature")
+                          ?? Get(Get(Get(hit, "casterHand"), "mana"), "creature");
+                  }
+
+                  void PickColours(bool spell, bool kill, string element)
+                  {
+                      string pick = style;
+                      if (pick == "random")
+                      {
+                          string[] all = { "classic", "inverted", "crimson", "silhouette", "manga" };
+                          pick = all[UnityEngine.Random.Range(0, all.Length)];
+                      }
+                      if (pick == "auto")
+                          pick = spell ? (element.Contains("Lightning") ? "lightning" : element.Contains("Fire") ? "fire" : "arcane")
+                               : kill ? "crimson" : "classic";
+
+                      Color red = new Color(0.7f, 0f, 0.02f);
+                      paper = Color.white; fill = Color.white; ink = Color.black;
+                      if (pick == "inverted") { paper = Color.black; fill = Color.black; ink = Color.white; }
+                      else if (pick == "crimson") { paper = red; fill = Color.black; ink = Color.white; }
+                      else if (pick == "silhouette") { fill = Color.black; }
+                      else if (pick == "manga") { paper = new Color(0.93f, 0.89f, 0.78f); fill = paper; outline *= 1.8f; }
+                      else if (pick == "lightning") { paper = new Color(0.01f, 0.03f, 0.12f); fill = Color.white; ink = new Color(0.1f, 0.85f, 1f); }
+                      else if (pick == "fire") { paper = new Color(1f, 0.32f, 0f); fill = Color.black; ink = new Color(1f, 0.9f, 0.2f); }
+                      else if (pick == "arcane") { paper = new Color(0.2f, 0f, 0.35f); fill = Color.black; ink = new Color(0.9f, 0.7f, 1f); }
+                  }
+
+                  static object Get(object o, string name)
+                  {
+                      if (o == null || (o is UnityEngine.Object u && u == null)) return null;
+                      const BindingFlags F = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+                      for (Type t = o.GetType(); t != null; t = t.BaseType)
+                      {
+                          FieldInfo f = t.GetField(name, F);
+                          if (f != null) return f.GetValue(o);
+                          PropertyInfo p = t.GetProperty(name, F);
+                          if (p != null) return p.GetValue(o);
+                      }
+                      return null;
+                  }
+
+                  static bool IsTrue(object o) { return o is bool b && b; }
+
+                  Material Unlit(float cull)
+                  {
+                      Shader s = Shader.Find("Universal Render Pipeline/Unlit");
+                      if (s == null) s = Shader.Find("Sprites/Default");
+                      Material m = new Material(s);
+                      m.SetFloat("_Cull", cull);
+                      return m;
+                  }
+
+                  static void Paint(Material m, Color c)
+                  {
+                      m.SetColor("_BaseColor", c);
+                      m.SetColor("_Color", c);
+                  }
+
+                  void Begin(Component npc, Component weapon)
+                  {
+                      cam = Camera.main;
+                      if (cam == null) return;
+                      if (body == null) body = Unlit(2f);   // normal back-face culling
+                      if (edge == null) edge = Unlit(1f);   // front-face culling: only the rim shows
+
+                      SkinnedMeshRenderer[] all = npc.GetComponentsInChildren<SkinnedMeshRenderer>();
+                      List<SkinnedMeshRenderer> skins = new List<SkinnedMeshRenderer>();
+                      foreach (SkinnedMeshRenderer r in all) if (r.enabled && r.isVisible && r.sharedMesh != null) skins.Add(r);
+                      if (skins.Count == 0)
+                          foreach (SkinnedMeshRenderer r in all) if (r.enabled && r.sharedMesh != null) skins.Add(r);
+                      if (skins.Count == 0) return;
+
+                      Vector3 centre = skins[0].bounds.center;
+                      float width = outline * Mathf.Max(1f, Vector3.Distance(cam.transform.position, centre) / 2f);
+
+                      foreach (SkinnedMeshRenderer r in skins)
+                      {
+                          Mesh pose = new Mesh();
+                          meshes.Add(pose);
+                          r.BakeMesh(pose, true);
+                          Spawn(pose, r.transform, body);
+
+                          Vector3[] v = pose.vertices;
+                          Vector3[] n = pose.normals;
+                          if (v.Length == 0 || n.Length != v.Length) continue;
+                          float local = width / Mathf.Max(0.01f, Mathf.Abs(r.transform.lossyScale.x));
+                          hullsA.Add(Hull(pose, v, n, local, r.transform));
+                          hullsB.Add(Hull(pose, v, n, local, r.transform));
+                      }
+
+                      // The weapon that landed the hit, as a solid shape
+                      if (weapon != null)
+                          foreach (MeshRenderer r in weapon.GetComponentsInChildren<MeshRenderer>())
+                          {
+                              MeshFilter f = r.GetComponent<MeshFilter>();
+                              if (r.enabled && f != null && f.sharedMesh != null) Spawn(f.sharedMesh, r.transform, edge).name = "weapon";
+                          }
+
+                      if (kind == "lines") Lines(centre, 90, 1.0f, 2.2f, 0.022f);
+                      else if (kind == "burst") Lines(centre, 36, 0.35f, 0.9f, 0.07f);
+                      else if (kind == "slash") Slash();
+                      else if (kind == "star") Star();
+                      else if (kind == "cracks") Cracks();
+
+                      oldMask = cam.cullingMask;
+                      oldFlags = cam.clearFlags;
+                      oldColor = cam.backgroundColor;
+                      active = true;
+                      age = 0f;
+                      cam.cullingMask = 1 << layer;
+                      cam.clearFlags = CameraClearFlags.SolidColor;
+                      Colours(false);
+                      Shimmer();
+                  }
+
+                  GameObject Spawn(Mesh mesh, Transform source, Material material)
+                  {
+                      GameObject go = new GameObject("ImpactFrame");
+                      spawned.Add(go);
+                      go.layer = layer;
+                      go.transform.SetPositionAndRotation(source.position, source.rotation);
+                      go.transform.localScale = source.lossyScale;
+                      go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                      Material[] mats = new Material[Mathf.Max(1, mesh.subMeshCount)];
+                      for (int i = 0; i < mats.Length; i++) mats[i] = material;
+                      go.AddComponent<MeshRenderer>().sharedMaterials = mats;
+                      return go;
+                  }
+
+                  // A jagged, slightly fatter copy of the pose. Two of them alternate for a sketched look.
+                  GameObject Hull(Mesh pose, Vector3[] v, Vector3[] n, float width, Transform source)
+                  {
+                      Vector3[] fat = new Vector3[v.Length];
+                      for (int i = 0; i < v.Length; i++)
+                          fat[i] = v[i] + n[i] * (width * UnityEngine.Random.Range(0.4f, 1.9f));
+                      Mesh m = UnityEngine.Object.Instantiate(pose);
+                      meshes.Add(m);
+                      m.vertices = fat;
+                      m.RecalculateBounds();
+                      return Spawn(m, source, edge);
+                  }
+
+                  void Lines(Vector3 centre, int count, float near, float far, float thick)
+                  {
+                      Vector3[] v = new Vector3[count * 3];
+                      int[] t = new int[count * 3];
+                      for (int i = 0; i < count; i++)
+                      {
+                          float a = (i + UnityEngine.Random.value) / count * Mathf.PI * 2f;
+                          float w = UnityEngine.Random.Range(0.004f, thick);
+                          float inner = UnityEngine.Random.Range(near, far);
+                          v[i * 3] = new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0f) * inner;
+                          v[i * 3 + 1] = new Vector3(Mathf.Cos(a - w), Mathf.Sin(a - w), 0f) * 7f;
+                          v[i * 3 + 2] = new Vector3(Mathf.Cos(a + w), Mathf.Sin(a + w), 0f) * 7f;
+                          for (int k = 0; k < 3; k++) t[i * 3 + k] = i * 3 + k;
+                      }
+                      Mesh m = new Mesh();
+                      meshes.Add(m);
+                      m.vertices = v;
+                      // Counter-clockwise on purpose: the ink material draws back faces only
+                      m.triangles = t;
+                      m.RecalculateBounds();
+                      GameObject go = Spawn(m, cam.transform, edge);
+                      // behind the NPC, facing the player
+                      go.transform.position = centre + (centre - cam.transform.position).normalized * 0.8f;
+                      go.transform.localScale = Vector3.one;
+                  }
+
+                  // Flat shapes drawn at the point of contact, facing the player.
+                  // Counter-clockwise, like the speed lines, so the ink material shows them.
+                  void Flat(Vector3[] v, int[] t, float roll)
+                  {
+                      Mesh m = new Mesh();
+                      meshes.Add(m);
+                      m.vertices = v;
+                      m.triangles = t;
+                      m.RecalculateBounds();
+                      GameObject go = Spawn(m, cam.transform, edge);
+                      go.transform.position = contact + (cam.transform.position - contact).normalized * 0.25f;
+                      go.transform.rotation = cam.transform.rotation * Quaternion.Euler(0f, 0f, roll);
+                      go.transform.localScale = Vector3.one;
+                  }
+
+                  void Slash()
+                  {
+                      Vector3[] v = { new Vector3(-1.4f, 0f), new Vector3(0f, -0.035f), new Vector3(1.4f, 0f), new Vector3(0f, 0.035f) };
+                      Flat(v, new[] { 0, 1, 2, 0, 2, 3 }, UnityEngine.Random.Range(20f, 70f) * (UnityEngine.Random.value < 0.5f ? 1f : -1f));
+                  }
+
+                  void Star()
+                  {
+                      const int points = 20;
+                      Vector3[] v = new Vector3[points + 1];
+                      int[] t = new int[points * 3];
+                      for (int i = 0; i < points; i++)
+                      {
+                          float a = i / (float)points * Mathf.PI * 2f;
+                          float r = i % 2 == 0 ? UnityEngine.Random.Range(0.2f, 0.4f) : 0.07f;
+                          v[i + 1] = new Vector3(Mathf.Cos(a), Mathf.Sin(a)) * r;
+                          t[i * 3 + 1] = i + 1;
+                          t[i * 3 + 2] = (i + 1) % points + 1;
+                      }
+                      Flat(v, t, UnityEngine.Random.Range(0f, 360f));
+                  }
+
+                  // Jagged cracks spreading across the surface from the point of contact
+                  void Cracks()
+                  {
+                      Vector3 n = surfaceNormal.normalized;
+                      Vector3 a = Vector3.Cross(n, Mathf.Abs(n.y) < 0.9f ? Vector3.up : Vector3.right).normalized;
+                      Vector3 b = Vector3.Cross(n, a);
+                      List<Vector3> v = new List<Vector3>();
+                      const int count = 11;
+                      for (int i = 0; i < count; i++)
+                      {
+                          float angle = (i + UnityEngine.Random.value * 0.7f) / count * Mathf.PI * 2f;
+                          Vector3 from = Vector3.zero;
+                          float width = 0.05f;
+                          for (int step = 0; step < 4; step++)
+                          {
+                              float bend = angle + UnityEngine.Random.Range(-0.45f, 0.45f);
+                              Vector3 dir = a * Mathf.Cos(bend) + b * Mathf.Sin(bend);
+                              Vector3 to = from + dir * UnityEngine.Random.Range(0.18f, 0.45f);
+                              Vector3 side = Vector3.Cross(n, dir) * width;
+                              Vector3 tip = step == 3 ? Vector3.zero : side * 0.65f;
+                              // both windings, so it shows from any angle
+                              Vector3[] quad = { from - side, to - tip, to + tip, from - side, to + tip, from + side };
+                              v.AddRange(quad);
+                              for (int k = 5; k >= 0; k--) v.Add(quad[k]);
+                              from = to;
+                              width *= 0.65f;
+                          }
+                      }
+                      int[] t = new int[v.Count];
+                      for (int i = 0; i < t.Length; i++) t[i] = i;
+                      Mesh m = new Mesh();
+                      meshes.Add(m);
+                      m.SetVertices(v);
+                      m.triangles = t;
+                      m.RecalculateBounds();
+                      GameObject go = Spawn(m, cam.transform, edge);
+                      go.transform.position = contact + n * 0.02f;
+                      go.transform.rotation = Quaternion.identity;
+                      go.transform.localScale = Vector3.one;
+                  }
+
+                  void Colours(bool flip)
+                  {
+                      inverted = flip;
+                      Color background = flip ? ink : paper;
+                      Color line = flip ? paper : ink;
+                      cam.backgroundColor = background;
+                      Paint(body, fill == paper ? background : fill);
+                      Paint(edge, line);
+                  }
+
+                  void Shimmer()
+                  {
+                      bool a = ((int)(age / 0.04f)) % 2 == 0;
+                      foreach (GameObject g in hullsA) g.SetActive(a);
+                      foreach (GameObject g in hullsB) g.SetActive(!a);
+                  }
+
+                  public override void ScriptUpdate()
+                  {
+                      try
+                      {
+                          Scan();
+                          if (slamNpc != null) PlaySlam();
+                      }
+                      catch (Exception e)
+                      {
+                          Debug.LogWarning("[ImpactFrames] " + e);
+                          slamNpc = null;
+                          slamForce = 0f;
+                          nextScan = Time.unscaledTime + 5f;
+                          End();
+                      }
+                      if (!active) return;
+                      age += Time.unscaledDeltaTime;
+                      if (cam == null || age >= duration) { End(); return; }
+                      bool flip = flicker == "on" && age > duration * 0.45f && age < duration * 0.7f;
+                      if (flip != inverted) Colours(flip);
+                      Shimmer();
+                  }
+
+                  void End()
+                  {
+                      if (active)
+                      {
+                          active = false;
+                          nextAllowed = Time.unscaledTime + Num(wait, 1.2f);
+                          if (cam != null)
+                          {
+                              cam.cullingMask = oldMask;
+                              cam.clearFlags = oldFlags;
+                              cam.backgroundColor = oldColor;
+                          }
+                      }
+                      foreach (GameObject g in spawned) if (g != null) UnityEngine.Object.Destroy(g);
+                      foreach (Mesh m in meshes) if (m != null) UnityEngine.Object.Destroy(m);
+                      spawned.Clear();
+                      meshes.Clear();
+                      hullsA.Clear();
+                      hullsB.Clear();
+                  }
+
+                  public override void ScriptUnload() { SlamSensor.Slammed = null; End(); }
+              }
+          }
+          END_OF_FILE
+          cat > src/Stub.cs <<'END_OF_FILE'
+          // Compile-time stand-in for the game's ThunderRoad.dll. Not shipped with the mod.
+          using System;
+          namespace ThunderRoad
+          {
+              public class ModManager { public class ModData { public string fullPath; } }
+              public abstract class ThunderScript
+              {
+                  public virtual void ScriptLoaded(ModManager.ModData modData) { }
+                  public virtual void ScriptUpdate() { }
+                  public virtual void ScriptUnload() { }
+              }
+              [AttributeUsage(AttributeTargets.Field | AttributeTargets.Property | AttributeTargets.Method, AllowMultiple = true)]
+              public abstract class ModOptionAttribute : Attribute { }
+              public class ModOption : ModOptionAttribute
+              {
+                  public ModOption(string name, string tooltip) { }
+                  public string valueSourceName { get; set; }
+                  public int defaultValueIndex { get; set; }
+              }
+              public abstract class ModOptionParameter { public string title; public object value; }
+              public class ModOptionString : ModOptionParameter { public ModOptionString(string title, string titleLocalizationId, string value) { } }
+          }
+          END_OF_FILE
+          cat > stub/ThunderRoad.csproj <<'END_OF_FILE'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <TargetFramework>netstandard2.1</TargetFramework>
+              <AssemblyName>ThunderRoad</AssemblyName>
+              <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+              <Optimize>true</Optimize>
+              <DebugType>none</DebugType>
+            </PropertyGroup>
+            <ItemGroup>
+              <PackageReference Include="UnityEngine.Modules" Version="2021.3.33" PrivateAssets="all" />
+              <Compile Include="../src/Stub.cs" />
+            </ItemGroup>
+          </Project>
+          END_OF_FILE
+          cat > build/ImpactFrames.csproj <<'END_OF_FILE'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <TargetFramework>netstandard2.1</TargetFramework>
+              <AssemblyName>ImpactFrames</AssemblyName>
+              <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+              <Optimize>true</Optimize>
+              <DebugType>none</DebugType>
+            </PropertyGroup>
+            <ItemGroup>
+              <PackageReference Include="UnityEngine.Modules" Version="2021.3.33" PrivateAssets="all" />
+              <Compile Include="../src/ImpactFrames.cs" />
+              <ProjectReference Include="../stub/ThunderRoad.csproj" Private="false" />
+            </ItemGroup>
+          </Project>
+          END_OF_FILE
+          cat > mod/manifest.json <<'END_OF_FILE'
+          {
+            "Name": "Impact Frames",
+            "Description": "Anime-style impact frames when you hit an NPC really hard.",
+            "Author": "Me",
+            "ModVersion": "2.1",
+            "GameVersion": "1.0.0.0"
+          }
+          END_OF_FILE
+      - name: Compile
+        run: dotnet build build/ImpactFrames.csproj -c Release -o out
+      - name: Package
+        run: |
+          mkdir -p dist/ImpactFrames
+          cp mod/* out/ImpactFrames.dll dist/ImpactFrames/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ImpactFrames
+          path: dist
